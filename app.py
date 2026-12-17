@@ -240,11 +240,15 @@ text2
         winners = check_winning_nums(data, winning_nums, bs)
         st.write(winners)
 
-YEARS_DEFAULT = (2024, 2025)
+def _latest_two_years(df: pd.DataFrame):
+    """Return (previous_year, latest_year) present in df['Day']."""
+    years = sorted(pd.to_datetime(df["Day"], errors="coerce").dt.year.dropna().unique())
+    return tuple(int(y) for y in years[-2:])
 
 # ---------- Shared helpers ----------
-def _prep_overall_pivot(df: pd.DataFrame, years=YEARS_DEFAULT):
+def _prep_overall_pivot(df: pd.DataFrame, years=None):
     """Prepare month-day aligned cumulative pivot for overall (all rows)."""
+    years = years or _latest_two_years(df)
     d = df.copy()
     d["Day"] = pd.to_datetime(d["Day"])
     d["Year"] = d["Day"].dt.year
@@ -279,8 +283,9 @@ def _prep_overall_pivot(df: pd.DataFrame, years=YEARS_DEFAULT):
     return x_dt, pivot, y_prev, y_cur
 
 
-def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=YEARS_DEFAULT):
+def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=None):
     """Prepare month-day aligned cumulative pivot for a single dim value (e.g., Weekday='Mon')."""
+    years = years or _latest_two_years(df_in)
     d = df_in.copy()
     d["Day"] = pd.to_datetime(d["Day"])
     d["Year"] = d["Day"].dt.year
@@ -327,8 +332,8 @@ def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=Y
 
 
 # ---------- Public: figures you can call in tab4 ----------
-def make_yoy_overlay_fig(df: pd.DataFrame, years=YEARS_DEFAULT, title_prefix="Running Totals of Earnings — YoY Overlay"):
-    """Overall 2024 vs 2025 overlay + YoY Δ on secondary axis. Returns a Plotly Figure."""
+def make_yoy_overlay_fig(df: pd.DataFrame, years=None, title_prefix="Running Totals of Earnings — YoY Overlay"):
+    """Overall latest-year vs previous-year overlay + YoY Δ on secondary axis. Returns a Plotly Figure."""
     x_dt, pivot, y_prev, y_cur = _prep_overall_pivot(df, years=years)
 
     fig = go.Figure()
@@ -365,10 +370,11 @@ def make_yoy_overlay_fig(df: pd.DataFrame, years=YEARS_DEFAULT, title_prefix="Ru
 
 def make_yoy_dropdown_by_weekday(
     df: pd.DataFrame,
-    years=YEARS_DEFAULT,
+    years=None,
     title_prefix="Running Totals — YoY Overlay"
 ):
     """Dropdown to toggle each Weekday; shows prev year, current year, and YoY Δ."""
+    years = years or _latest_two_years(df)
     values = [v for v in sorted(df["Weekday"].dropna().unique())]
     traces, valid_values = [], []
 
@@ -444,10 +450,11 @@ def make_yoy_dropdown_by_weekday(
 
 def make_yoy_dropdown_by_lotto_type(
     df: pd.DataFrame,
-    years=YEARS_DEFAULT,
+    years=None,
     title_prefix="Running Totals — YoY Overlay"
 ):
     """Dropdown to toggle each lotto_type; shows prev year, current year, and YoY Δ."""
+    years = years or _latest_two_years(df)
     values = [v for v in sorted(df["lotto_type"].dropna().unique())]
     traces, valid_values = [], []
 
@@ -567,15 +574,15 @@ def main():
         df["Earnings"] = pd.to_numeric(df["Earnings"], errors="coerce").fillna(0.0)
         df['lotto_type'] = df['Weekday'].apply(lotto_type)
         st.subheader("YoY Overview")
-        fig_overall = make_yoy_overlay_fig(df, years=(2024, 2025))
+        fig_overall = make_yoy_overlay_fig(df)
         st.plotly_chart(fig_overall, use_container_width=True)
 
         st.subheader("YoY by Weekday")
-        fig_weekday = make_yoy_dropdown_by_weekday(df, years=(2024, 2025))
+        fig_weekday = make_yoy_dropdown_by_weekday(df)
         st.plotly_chart(fig_weekday, use_container_width=True)
 
         st.subheader("YoY by lotto_type")
-        fig_lotto = make_yoy_dropdown_by_lotto_type(df, years=(2024, 2025))
+        fig_lotto = make_yoy_dropdown_by_lotto_type(df)
         st.plotly_chart(fig_lotto, use_container_width=True)
 
 if __name__ == "__main__":
