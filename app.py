@@ -240,15 +240,15 @@ text2
         winners = check_winning_nums(data, winning_nums, bs)
         st.write(winners)
 
-def _latest_two_years(df: pd.DataFrame):
-    """Return (previous_year, latest_year) present in df['Day']."""
-    years = sorted(pd.to_datetime(df["Day"], errors="coerce").dt.year.dropna().unique())
-    return tuple(int(y) for y in years[-2:])
+def _full_years(df: pd.DataFrame):
+    """Return every year in df['Day'] that starts in January (skips a partial first year)."""
+    days = pd.to_datetime(df["Day"], errors="coerce").dropna()
+    return tuple(int(y) for y in sorted(days.dt.year.unique()) if (days[days.dt.year == y].dt.month == 1).any())
 
 # ---------- Shared helpers ----------
 def _prep_overall_pivot(df: pd.DataFrame, years=None):
     """Prepare month-day aligned cumulative pivot for overall (all rows)."""
-    years = years or _latest_two_years(df)
+    years = years or _full_years(df)
     d = df.copy()
     d["Day"] = pd.to_datetime(d["Day"])
     d["Year"] = d["Day"].dt.year
@@ -275,7 +275,7 @@ def _prep_overall_pivot(df: pd.DataFrame, years=None):
     all_idx = all_md.strftime("%m-%d")
     pivot = pivot.reindex(all_idx)
 
-    y_prev, y_cur = min(years), max(years)
+    y_prev, y_cur = years[-2], years[-1]
     pivot["YoY_Diff"] = pivot.get(y_cur) - pivot.get(y_prev)
 
     # x-axis with dummy year for clean month labels
@@ -285,7 +285,7 @@ def _prep_overall_pivot(df: pd.DataFrame, years=None):
 
 def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=None):
     """Prepare month-day aligned cumulative pivot for a single dim value (e.g., Weekday='Mon')."""
-    years = years or _latest_two_years(df_in)
+    years = years or _full_years(df_in)
     d = df_in.copy()
     d["Day"] = pd.to_datetime(d["Day"])
     d["Year"] = d["Day"].dt.year
@@ -318,7 +318,7 @@ def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=N
     pivot = pivot.reindex(idx)
 
     # start at 0 then forward-fill within each year
-    y_prev, y_cur = min(years), max(years)
+    y_prev, y_cur = years[-2], years[-1]
     for y in years:
         if y not in pivot.columns:
             pivot[y] = np.nan
@@ -333,20 +333,17 @@ def _prepare_pivot_for_dim(df_in: pd.DataFrame, dim_col: str, dim_value, years=N
 
 # ---------- Public: figures you can call in tab4 ----------
 def make_yoy_overlay_fig(df: pd.DataFrame, years=None, title_prefix="Running Totals of Earnings — YoY Overlay"):
-    """Overall latest-year vs previous-year overlay + YoY Δ on secondary axis. Returns a Plotly Figure."""
+    """Overall overlay of every full year + latest-vs-previous YoY Δ on secondary axis."""
+    years = years or _full_years(df)
     x_dt, pivot, y_prev, y_cur = _prep_overall_pivot(df, years=years)
 
     fig = go.Figure()
-    if y_prev in pivot.columns:
-        fig.add_trace(go.Scatter(
-            x=x_dt, y=pivot[y_prev], mode="lines", name=str(y_prev),
-            hovertemplate="%{x|%b %d}: $" + "%{y:,.0f}<extra>" + str(y_prev) + "</extra>"
-        ))
-    if y_cur in pivot.columns:
-        fig.add_trace(go.Scatter(
-            x=x_dt, y=pivot[y_cur], mode="lines", name=str(y_cur),
-            hovertemplate="%{x|%b %d}: $" + "%{y:,.0f}<extra>" + str(y_cur) + "</extra>"
-        ))
+    for y in years:
+        if y in pivot.columns:
+            fig.add_trace(go.Scatter(
+                x=x_dt, y=pivot[y], mode="lines", name=str(y),
+                hovertemplate="%{x|%b %d}: $" + "%{y:,.0f}<extra>" + str(y) + "</extra>"
+            ))
     fig.add_trace(go.Scatter(
         x=x_dt, y=pivot["YoY_Diff"], mode="lines",
         name=f"YoY Δ ({y_cur}-{y_prev})",
@@ -356,7 +353,7 @@ def make_yoy_overlay_fig(df: pd.DataFrame, years=None, title_prefix="Running Tot
     ))
 
     fig.update_layout(
-        title=f"{title_prefix} ({y_cur} vs {y_prev})",
+        title=f"{title_prefix} ({' vs '.join(str(y) for y in years)})",
         xaxis=dict(title="Month", tickformat="%b", rangeslider=dict(visible=True)),
         yaxis=dict(title="Cumulative Earnings"),
         yaxis2=dict(title="YoY Δ (Cumulative)", overlaying="y", side="right", showgrid=False),
@@ -373,8 +370,8 @@ def make_yoy_dropdown_by_weekday(
     years=None,
     title_prefix="Running Totals — YoY Overlay"
 ):
-    """Dropdown to toggle each Weekday; shows prev year, current year, and YoY Δ."""
-    years = years or _latest_two_years(df)
+    """Dropdown to toggle each Weekday; shows every full year and latest-vs-previous YoY Δ."""
+    years = years or _full_years(df)
     values = [v for v in sorted(df["Weekday"].dropna().unique())]
     traces, valid_values = [], []
 
@@ -386,23 +383,15 @@ def make_yoy_dropdown_by_weekday(
         valid_values.append(val)
         first = (len(valid_values) == 1)
 
-        # Real dates for hover
-        prev_real_dates = pd.to_datetime([f"{y_prev}-{md}" for md in pv.index])
-        cur_real_dates  = pd.to_datetime([f"{y_cur}-{md}"  for md in pv.index])
-
+        for y in years:
+            real_dates = pd.to_datetime([f"{y}-{md}" for md in pv.index])
+            traces.append(go.Scatter(
+                x=x_dt, y=pv[y], mode="lines",
+                name=f"{y}", visible=first,
+                customdata=real_dates,
+                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y) + "</extra>",
+            ))
         traces.extend([
-            go.Scatter(
-                x=x_dt, y=pv[y_prev], mode="lines",
-                name=f"{y_prev}", visible=first,
-                customdata=prev_real_dates,
-                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y_prev) + "</extra>",
-            ),
-            go.Scatter(
-                x=x_dt, y=pv[y_cur], mode="lines",
-                name=f"{y_cur}", visible=first,
-                customdata=cur_real_dates,
-                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y_cur) + "</extra>",
-            ),
             go.Scatter(
                 x=x_dt, y=pv["YoY_Diff"], mode="lines",
                 name=f"YoY Δ ({y_cur}-{y_prev})", line=dict(dash="dot"),
@@ -415,7 +404,7 @@ def make_yoy_dropdown_by_weekday(
         raise ValueError("No data for Weekday dropdown.")
 
     def vis_mask(idx):
-        return sum(([i == idx] * 3 for i in range(len(valid_values))), [])
+        return sum(([i == idx] * (len(years) + 1) for i in range(len(valid_values))), [])
 
     buttons = [
         dict(
@@ -423,7 +412,7 @@ def make_yoy_dropdown_by_weekday(
             method="update",
             args=[
                 {"visible": vis_mask(i)},
-                {"title": f"{title_prefix} ({years[1]} vs {years[0]}) — Weekday: {val}"}
+                {"title": f"{title_prefix} ({' vs '.join(str(y) for y in years)}) — Weekday: {val}"}
             ],
         )
         for i, val in enumerate(valid_values)
@@ -431,7 +420,7 @@ def make_yoy_dropdown_by_weekday(
 
     fig = go.Figure(traces)
     fig.update_layout(
-        title=f"{title_prefix} ({years[1]} vs {years[0]}) — Weekday: {valid_values[0]}",
+        title=f"{title_prefix} ({' vs '.join(str(y) for y in years)}) — Weekday: {valid_values[0]}",
         xaxis=dict(tickformat="%b", title="Month"),
         yaxis=dict(title="Cumulative Earnings"),
         yaxis2=dict(title="YoY Δ (Cumulative)", overlaying="y", side="right", showgrid=False),
@@ -453,8 +442,8 @@ def make_yoy_dropdown_by_lotto_type(
     years=None,
     title_prefix="Running Totals — YoY Overlay"
 ):
-    """Dropdown to toggle each lotto_type; shows prev year, current year, and YoY Δ."""
-    years = years or _latest_two_years(df)
+    """Dropdown to toggle each lotto_type; shows every full year and latest-vs-previous YoY Δ."""
+    years = years or _full_years(df)
     values = [v for v in sorted(df["lotto_type"].dropna().unique())]
     traces, valid_values = [], []
 
@@ -466,23 +455,15 @@ def make_yoy_dropdown_by_lotto_type(
         valid_values.append(val)
         first = (len(valid_values) == 1)
 
-        # Real dates for hover
-        prev_real_dates = pd.to_datetime([f"{y_prev}-{md}" for md in pv.index])
-        cur_real_dates  = pd.to_datetime([f"{y_cur}-{md}"  for md in pv.index])
-
+        for y in years:
+            real_dates = pd.to_datetime([f"{y}-{md}" for md in pv.index])
+            traces.append(go.Scatter(
+                x=x_dt, y=pv[y], mode="lines",
+                name=f"{y}", visible=first,
+                customdata=real_dates,
+                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y) + "</extra>",
+            ))
         traces.extend([
-            go.Scatter(
-                x=x_dt, y=pv[y_prev], mode="lines",
-                name=f"{y_prev}", visible=first,
-                customdata=prev_real_dates,
-                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y_prev) + "</extra>",
-            ),
-            go.Scatter(
-                x=x_dt, y=pv[y_cur], mode="lines",
-                name=f"{y_cur}", visible=first,
-                customdata=cur_real_dates,
-                hovertemplate="%{customdata|%a, %b %d, %Y}<br>$%{y:,.0f}<extra>" + str(y_cur) + "</extra>",
-            ),
             go.Scatter(
                 x=x_dt, y=pv["YoY_Diff"], mode="lines",
                 name=f"YoY Δ ({y_cur}-{y_prev})", line=dict(dash="dot"),
@@ -495,7 +476,7 @@ def make_yoy_dropdown_by_lotto_type(
         raise ValueError("No data for lotto_type dropdown.")
 
     def vis_mask(idx):
-        return sum(([i == idx] * 3 for i in range(len(valid_values))), [])
+        return sum(([i == idx] * (len(years) + 1) for i in range(len(valid_values))), [])
 
     buttons = [
         dict(
@@ -503,7 +484,7 @@ def make_yoy_dropdown_by_lotto_type(
             method="update",
             args=[
                 {"visible": vis_mask(i)},
-                {"title": f"{title_prefix} ({years[1]} vs {years[0]}) — lotto_type: {val}"}
+                {"title": f"{title_prefix} ({' vs '.join(str(y) for y in years)}) — lotto_type: {val}"}
             ],
         )
         for i, val in enumerate(valid_values)
@@ -511,7 +492,7 @@ def make_yoy_dropdown_by_lotto_type(
 
     fig = go.Figure(traces)
     fig.update_layout(
-        title=f"{title_prefix} ({years[1]} vs {years[0]}) — lotto_type: {valid_values[0]}",
+        title=f"{title_prefix} ({' vs '.join(str(y) for y in years)}) — lotto_type: {valid_values[0]}",
         xaxis=dict(tickformat="%b", title="Month"),
         yaxis=dict(title="Cumulative Earnings"),
         yaxis2=dict(title="YoY Δ (Cumulative)", overlaying="y", side="right", showgrid=False),
