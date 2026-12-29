@@ -1,6 +1,7 @@
 from src.logger import logging
 from src.exception import CustomException
 import datetime
+import re
 import sys
 import pandas as pd
 import numpy as np
@@ -96,6 +97,72 @@ def extract_nums(url):
     
     return date, winning_nums, bs
 
+def _parse_draw_date(date_str):
+    """Parse a draw date from either source; return a date or None."""
+    cleaned = ' '.join(str(date_str).replace(',', ' ').split())
+    # Weekday names and word order vary between sources, so pull the
+    # day/month/year out wherever they sit in the string.
+    match = re.search(r'(\d{1,2}) ([A-Za-z]{3,9}) (\d{4})', cleaned)
+    if match:
+        cleaned = ' '.join(match.groups())
+        formats = ('%d %b %Y', '%d %B %Y')
+    else:
+        match = re.search(r'([A-Za-z]{3,9}) (\d{1,2}) (\d{4})', cleaned)
+        if not match:
+            return None
+        cleaned = ' '.join(match.groups())
+        formats = ('%b %d %Y', '%B %d %Y')
+    for fmt in formats:
+        try:
+            return datetime.datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+def extract_megadice_totimes(url='https://totimes.ca/mega-dice-winning-numbers/'):
+    """Fallback Megadice source, used when Lottery Guru lags behind.
+
+    totimes.ca is unofficial (it sources from OLG), so this only wins
+    when its draw date is newer than Lottery Guru's.
+    """
+    response = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.content, "html.parser")
+    text = ' '.join(soup.get_text(' ').split())
+    match = re.search(
+        r'Latest Mega Dice Lotto winning numbers:\s*'
+        r'([A-Za-z]+,\s*[A-Za-z]+ \d{1,2}, \d{4})\s+'
+        r'((?:\d{1,2}\s+){5}\d{1,2})\s+Bonus\s+(\d{1,2})',
+        text,
+    )
+    if not match:
+        raise ValueError('Could not parse Megadice numbers from totimes.ca')
+    date = match.group(1)
+    winning_nums = match.group(2).split()
+    bs = match.group(3)
+    return date, winning_nums, bs
+
+def scrape_megadice(md_url):
+    """Megadice numbers from whichever source has the newer draw."""
+    results = []
+    errors = []
+    for source in (lambda: extract_nums(md_url), extract_megadice_totimes):
+        try:
+            results.append(source())
+        except Exception as e:
+            errors.append(e)
+    if not results:
+        raise errors[0]
+    if len(results) == 1:
+        return results[0]
+    guru, fallback = results
+    guru_date = _parse_draw_date(guru[0])
+    fallback_date = _parse_draw_date(fallback[0])
+    if fallback_date and (guru_date is None or fallback_date > guru_date):
+        logging.info(f"Lottery Guru Megadice is behind ({guru[0]}); using totimes.ca ({fallback[0]})")
+        return fallback
+    return guru
+
 def scrape_winning_nums(lotto):
     
     logging.info("Scraping Winning Numbers")
@@ -107,7 +174,7 @@ def scrape_winning_nums(lotto):
         max_url = 'https://lotteryguru.com/canada-lottery-results/ca-lotto-max/ca-lotto-max-results-history'
 
         if lotto == 'Megadice':
-            date, winning_nums, bs = extract_nums(md_url)
+            date, winning_nums, bs = scrape_megadice(md_url)
         elif lotto == 'Daily Grand':
             date, winning_nums, bs = extract_nums(dg_url)
         elif lotto == 'Lotto 6/49':
