@@ -1,3 +1,4 @@
+import re
 import streamlit as st
 from src.components.data_ingestion import DataIngestion
 from src.components.data_run import DataFinal
@@ -83,6 +84,102 @@ text2
             st.text(f'1-2-{total_bets}')
 
     return data
+
+
+def aggregate_bonus_bets(text):
+    """Aggregate single-number bonus bets in a pasted bet list.
+
+    Returns (aggregated_text, total_bonus). The list keeps its exact
+    format and order: each single number's aggregated total stays at
+    its first appearance (in that line's own format), later duplicate
+    single-number lines are removed, and multi-number lines and group
+    labels are left untouched. Aggregation runs across group labels.
+
+    A line with "=" or "$" has the amount as its last number and every
+    earlier number as a pick (so 06=40, 39$30, 09 - $60 and 21.$40 are
+    all single-number bets). A line with neither marker and exactly
+    two numbers (e.g. 33-10) is also a single-number bet. Anything
+    else raises ValueError rather than guessing.
+    """
+    number = re.compile(r"\d+")
+
+    def classify(line):
+        numbers = [(m.group(), m.span()) for m in number.finditer(line)]
+        if not numbers:
+            return "label", None, None
+        if "=" in line or "$" in line:
+            picks = [int(t) for t, _ in numbers[:-1]]
+            amount = int(numbers[-1][0])
+            if len(picks) == 1:
+                return "single", picks[0], amount
+            if len(picks) >= 2:
+                return "multi", None, amount
+            raise ValueError(f"Amount with no pick: {line!r}")
+        if len(numbers) == 2:
+            return "single", int(numbers[0][0]), int(numbers[1][0])
+        raise ValueError(f"Ambiguous line with no amount marker: {line!r}")
+
+    lines = text.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+
+    classified = []
+    totals = {}
+    for line in lines:
+        if not line.strip():
+            classified.append(("blank", None, None))
+            continue
+        kind, pick, amount = classify(line)
+        classified.append((kind, pick, amount))
+        if kind == "single":
+            totals[pick] = totals.get(pick, 0) + amount
+
+    output = []
+    seen = set()
+    for line, (kind, pick, amount) in zip(lines, classified):
+        if kind != "single":
+            output.append(line)
+            continue
+        if pick in seen:
+            continue
+        seen.add(pick)
+        if totals[pick] == amount:
+            output.append(line)
+        else:
+            # Replace only the last number, the amount, so the line
+            # keeps its original format and spacing.
+            start, end = list(number.finditer(line))[-1].span()
+            output.append(line[:start] + str(totals[pick]) + line[end:])
+
+    return "\n".join(output), sum(totals.values())
+
+
+def bonus_aggregator():
+    st.subheader("🧮 Bonus Aggregator")
+    st.caption("Paste a bet list and the single-number bonus bets get aggregated, keeping the original format and order.")
+    user_input = st.text_area("Paste bet list here:", placeholder="""Md
+06=40
+09 - $60
+21.$40
+33-10
+01-02-03$50
+
+MD
+06=30
+21.$30
+""", height=400, key="bonus_aggregator_input")
+
+    if st.button("🧮 Aggregate Bonus"):
+        if not user_input.strip():
+            st.warning("Paste a bet list first.")
+            return
+        try:
+            aggregated, total_bonus = aggregate_bonus_bets(user_input)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        st.code(aggregated, language=None)
+        st.write(f"Total bonus: ${total_bonus}")
 
 def main_3():
     tz = pytz.timezone('US/Eastern')
@@ -533,14 +630,16 @@ def main():
     st.title(f"🎯 Uncle Kevin Lotto App")
     st.caption(f"Today's Date: {today_str}")
 
-    tab1, tab2, tab3, tab4 = st.tabs(['📝 Submit Bets', '🏆 Check Winning Numbers', '📦 Uncle Kevin Bets', '📊 Master Data'])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(['📝 Submit Bets', '🧮 Bonus Aggregator', '🏆 Check Winning Numbers', '📦 Uncle Kevin Bets', '📊 Master Data'])
     with tab1:
         main_2()
     with tab2:
-        winning_numbers()
+        bonus_aggregator()
     with tab3:
-        main_3()
+        winning_numbers()
     with tab4:
+        main_3()
+    with tab5:
         df = load_master_from_public_gsheet("11UQYJadXLZ-ZwE-7mqTDX5tfkPgyJUH0ZLyodTViTLM", "2075169032")
         df = df.copy()
         df["Day"] = pd.to_datetime(df["Day"], errors="coerce")
